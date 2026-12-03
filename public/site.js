@@ -162,4 +162,49 @@ document.querySelector('#clear-search').addEventListener('click', () => {
   filterStudents('');
 });
 
+const loginMessage = document.querySelector('#login-message');
+const loginUser = document.querySelector('#login-user');
+const loginLink = document.querySelector('#login-link');
+const logoutButton = document.querySelector('#logout-button');
+
+// Lire la session du serveur pour afficher l’état de connexion.
+async function updateLoginStatus() {
+  try {
+    const response = await fetch('/auth/me', { cache: 'no-store' });
+    if (!response.ok) throw new Error('Impossible de vérifier la connexion.');
+    const result = await response.json();
+
+    if (result.authenticated) {
+      loginMessage.textContent = `Connecté en tant que ${result.user.username}.`;
+      loginUser.hidden = false;
+      loginUser.textContent = `Identifiant Discord : ${result.user.id}`;
+      loginLink.hidden = true;
+      logoutButton.hidden = false;
+      return;
+    }
+
+    const status = new URLSearchParams(location.search).get('login');
+    loginMessage.textContent = status === 'error'
+      ? 'La connexion Discord a échoué.'
+      : 'Connectez-vous avec Discord. Aucun mot de passe local n’est utilisé.';
+    loginUser.hidden = true;
+    loginLink.hidden = false;
+    logoutButton.hidden = true;
+  } catch (error) {
+    loginMessage.textContent = error.message;
+  }
+}
+
+// La déconnexion invalide la session sur le serveur.
+logoutButton.addEventListener('click', async () => {
+  try {
+    const response = await fetch('/auth/logout', { method: 'POST' });
+    if (!response.ok) throw new Error('Impossible de fermer la session.');
+    await updateLoginStatus();
+  } catch (error) {
+    loginMessage.textContent = error.message;
+  }
+});
+
 loadCsv();
+updateLoginStatus();
