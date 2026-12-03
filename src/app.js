@@ -9,7 +9,9 @@ const validId = value => typeof value === 'string' && /^\d{1,20}$/.test(value);
 
 export function createApp({ token, store }) {
   if (!token) throw new Error('BOT_API_TOKEN est obligatoire.');
+  
   const app = express();
+  
   app.use('/api', (req, res, next) => {
     const actual = Buffer.from(req.get('authorization') ?? '');
     const expected = Buffer.from(`Bearer ${token}`);
@@ -18,6 +20,8 @@ export function createApp({ token, store }) {
     }
     next();
   });
+  
+  
   app.use(express.json({ limit: '16kb' }));
   app.get('/api/presences', async (req, res) => {
     const { discordId, date } = req.query;
@@ -26,6 +30,8 @@ export function createApp({ token, store }) {
     }
     res.json(await store.list({ discordId, ...(date === undefined ? {} : { date }) }));
   });
+  
+  
   app.post('/api/presences', async (req, res) => {
     const { discordId, date, demiJournee, statut, motif = '' } = req.body ?? {};
     if (!validDate(date)) return res.status(400).json({ error: 'Date invalide. Utilise le format AAAA-MM-JJ, par exemple 2026-11-17.' });
@@ -40,6 +46,8 @@ export function createApp({ token, store }) {
     const result = await store.save({ discordId, date, demiJournee, statut, motif: statut === 'present' ? '' : motif.trim() });
     res.status(result.created ? 201 : 200).json(result.presence);
   });
+
+
   app.use((error, req, res, next) => {
     if (error.type === 'entity.parse.failed') return res.status(400).json({ error: 'JSON invalide.' });
     if (error.status === 413) return res.status(413).json({ error: 'Requête trop volumineuse.' });
