@@ -15,6 +15,8 @@ test('API : authentification, validation, écritures concurrentes et persistance
   const headers = { Authorization: 'Bearer test-secret', 'Content-Type': 'application/json' };
   const presence = { discordId: '123456789012345678', date: '2026-11-17', demiJournee: 'matin', statut: 'absent', motif: 'Médecin, consultation\njustifiée' };
   const post = body => fetch(`${base}/api/presences`, { method: 'POST', headers, body: JSON.stringify(body) });
+
+  
   try {
     assert.equal((await fetch(`${base}/api/presences?discordId=${presence.discordId}`)).status, 401);
     assert.equal((await post({ ...presence, date: '2026-02-30' })).status, 400);
