@@ -1,6 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from '../src/server.js';
+import { createHash } from 'node:crypto';
+
+process.env.SESSIONS_DB_PATH = ':memory:';
+const { createServer } = await import('../src/server.js');
+const { default: db } = await import('../src/auth/db.js');
 
 test('Discord permet de se connecter et de se déconnecter', async () => {
   const fetchDiscord = async url => {
@@ -51,6 +55,25 @@ test('Discord permet de se connecter et de se déconnecter', async () => {
     assert.equal(logout.status, 204);
     const loggedOut = await fetch(`${base}/auth/me`, { headers: { Cookie: sessionCookie } });
     assert.deepEqual(await loggedOut.json(), { authenticated: false });
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('une ancienne session sans nom reste reconnue uniquement avant son expiration', async () => {
+  const token = 'session-du-test';
+  const tokenHash = createHash('sha256').update(token).digest('hex');
+  db.prepare('INSERT INTO sessions (tokenHash, discordId, expiresAt) VALUES (?, ?, ?)')
+    .run(tokenHash, '123', Date.now() + 60000);
+  const server = createServer().listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  const me = () => fetch(`http://127.0.0.1:${server.address().port}/auth/me`, {
+    headers: { Cookie: `session=${token}` },
+  }).then(response => response.json());
+  try {
+    assert.deepEqual(await me(), { authenticated: true, user: { id: '123', username: '123' } });
+    db.prepare('UPDATE sessions SET expiresAt = ? WHERE tokenHash = ?').run(Date.now(), tokenHash);
+    assert.deepEqual(await me(), { authenticated: false });
   } finally {
     await new Promise(resolve => server.close(resolve));
   }

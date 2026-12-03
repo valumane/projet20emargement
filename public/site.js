@@ -10,6 +10,7 @@ const detailTitle = document.querySelector('#detail-title');
 const detailMessage = document.querySelector('#detail-message');
 const attendanceList = document.querySelector('#attendance-list');
 let attendances = [];
+let currentUser;
 
 function findColumn(headers, candidates) {
   return headers.findIndex(header => candidates.includes(header.trim().toLowerCase()));
@@ -33,7 +34,9 @@ function getStudents(records) {
 }
 
 function studentLabel(student) {
-  return [student.prenom, student.nom].filter(Boolean).join(' ') || student.id;
+  const csvName = [student.prenom, student.nom].filter(Boolean).join(' ');
+  const name = csvName || (currentUser?.id === student.id && currentUser.username);
+  return name && name !== student.id ? `${name} (ID : ${student.id})` : student.id;
 }
 
 function addCell(row, value) {
@@ -98,7 +101,7 @@ function filterStudents(query) {
   const normalizedQuery = query.trim().toLocaleLowerCase('fr');
   const students = getStudents(attendances);
   const filtered = normalizedQuery
-    ? students.filter(student => `${studentLabel(student)} ${student.id}`.toLocaleLowerCase('fr').includes(normalizedQuery))
+    ? students.filter(student => studentLabel(student).toLocaleLowerCase('fr').includes(normalizedQuery))
     : students;
   showStudents(filtered);
 }
@@ -174,10 +177,15 @@ async function updateLoginStatus() {
     if (!response.ok) throw new Error('Impossible de vérifier la connexion.');
     const result = await response.json();
 
+    currentUser = result.user;
+    if (attendances.length) filterStudents(searchInput.value);
+
     if (result.authenticated) {
-      loginMessage.textContent = `Connecté en tant que ${result.user.username}.`;
+      loginMessage.textContent = 'Connecté à Discord.';
       loginUser.hidden = false;
-      loginUser.textContent = `Identifiant Discord : ${result.user.id}`;
+      loginUser.textContent = result.user.username === result.user.id
+        ? `ID Discord : ${result.user.id}`
+        : `${result.user.username} (ID : ${result.user.id})`;
       loginLink.hidden = true;
       logoutButton.hidden = false;
       return;

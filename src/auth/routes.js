@@ -1,131 +1,124 @@
-import 'dotenv/config';
 import { Router } from 'express';
 import { randomBytes, createHash } from 'node:crypto';
 import db from './db.js';
 
-const router = Router();
-const dureeSession = 30 * 60 * 1000; // 30 minutes
+const dureeSession = 30 * 60 * 1000;
+const empreinte = token => createHash('sha256').update(token).digest('hex');
+const ajouterSession = db.prepare(`
+  INSERT INTO sessions (tokenHash, discordId, username, expiresAt) VALUES (?, ?, ?, ?)
+`);
+const supprimerSession = db.prepare('DELETE FROM sessions WHERE tokenHash = ?');
+const lireSession = db.prepare(`
+  SELECT discordId AS id, COALESCE(username, discordId) AS username
+  FROM sessions WHERE tokenHash = ? AND expiresAt > ?
+`);
 
-const cookieOptions = {
-  httpOnly: true,
-  sameSite: 'lax',
-  secure: process.env.NODE_ENV === 'production',
-  path: '/',
-};
+export default function createAuthRoutes(auth = {}) {
+  const router = Router();
+  const states = new Map();
+  const clientId = auth.clientId ?? process.env.APP_ID;
+  const clientSecret = auth.clientSecret ?? process.env.DISCORD_CLIENT_SECRET;
+  const redirectUri = auth.redirectUri
+    ?? process.env.DISCORD_REDIRECT_URI
+    ?? `http://${process.env.HOST || '127.0.0.1'}:${process.env.PORT || 3000}/auth/discord/callback`;
+  const fetchDiscord = auth.fetch ?? fetch;
+  const cookie = {
+    httpOnly: true, sameSite: 'lax', path: '/',
+    secure: redirectUri.startsWith('https://') || process.env.NODE_ENV === 'production',
+  };
 
-// La base conserve une empreinte du token, pas le secret envoyé au navigateur.
-function empreinte(token) {
-  return createHash('sha256').update(token).digest('hex');
-}
+  router.get('/discord', (req, res) => {
+    if (!clientId || !clientSecret) {
+      return res.status(503).send('Ajoutez APP_ID et DISCORD_CLIENT_SECRET dans .env.');
+    }
 
-// Le bouton Connexion redirige l'utilisateur vers Discord.
-router.get('/discord', (req, res) => {
-  const state = randomBytes(32).toString('hex');
-
-  // Ce cookie permet de vérifier que le retour correspond à notre demande.
-  res.cookie('oauth_state', state, {
-    ...cookieOptions,
-    maxAge: 5 * 60 * 1000,
+    // Supprimer les anciennes demandes avant d’en démarrer une nouvelle.
+    for (const [savedState, expiresAt] of states) {
+      if (expiresAt <= Date.now()) states.delete(savedState);
+    }
+    const state = randomBytes(16).toString('hex');
+    states.set(state, Date.now() + 10 * 60 * 1000);
+    res.cookie('oauth_state', state, { ...cookie, maxAge: 10 * 60 * 1000 });
+    const url = new URL('https://discord.com/oauth2/authorize');
+    url.search = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      response_type: 'code',
+      scope: 'identify',
+      state,
+    }).toString();
+    res.redirect(url.toString());
   });
 
-  const params = new URLSearchParams({
-    client_id: process.env.APP_ID,
-    redirect_uri: process.env.DISCORD_REDIRECT_URI,
-    response_type: 'code',
-    scope: 'identify',
-    state,
-  });
-
-  res.redirect(`https://discord.com/oauth2/authorize?${params}`);
-});
-
-// Discord renvoie ici un code après l'autorisation de l'utilisateur.
-router.get('/discord/callback', async (req, res) => {
-  const { code, state } = req.query;
-
-  if (
-    typeof code !== 'string' ||
-    typeof state !== 'string' ||
-    !req.cookies.oauth_state ||
-    state !== req.cookies.oauth_state
-  ) {
-    return res.status(400).send('Retour de connexion invalide.');
-  }
-
-  res.clearCookie('oauth_state', cookieOptions);
-
-  try {
-    // Échanger le code contre un token d'accès à l'API Discord.
-    const tokenResponse = await fetch('https://discord.com/api/oauth2/token', {
-      method: 'POST',
-      body: new URLSearchParams({
-        client_id: process.env.APP_ID,
-        client_secret: process.env.DISCORD_CLIENT_SECRET,
-        grant_type: 'authorization_code',
-        code,
-        redirect_uri: process.env.DISCORD_REDIRECT_URI,
-      }),
-    });
-
-    if (!tokenResponse.ok) {
-      throw new Error('Échange du code Discord impossible.');
+  router.get('/discord/callback', async (req, res) => {
+    const state = req.query.state;
+    const code = req.query.code;
+    const stateCookie = req.cookies.oauth_state;
+    const expiresAt = typeof state === 'string' ? states.get(state) : undefined;
+    if (typeof state !== 'string' || typeof code !== 'string'
+      || !stateCookie || state !== stateCookie || !expiresAt || expiresAt <= Date.now()) {
+      return res.redirect('/?login=error');
     }
+    // Le state ne peut servir qu’une seule fois.
+    states.delete(state);
 
-    const discordToken = await tokenResponse.json();
+    res.clearCookie('oauth_state', cookie);
+    try {
+      // Échanger le code reçu contre un jeton temporaire pour lire le profil Discord.
+      const tokenResponse = await fetchDiscord('https://discord.com/api/oauth2/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: clientId,
+          client_secret: clientSecret,
+          grant_type: 'authorization_code',
+          code,
+          redirect_uri: redirectUri,
+        }),
+      });
+      if (!tokenResponse.ok) return res.redirect('/?login=error');
+      const { access_token: accessToken } = await tokenResponse.json();
+      if (typeof accessToken !== 'string') return res.redirect('/?login=error');
 
-    // Identifier l'utilisateur connecté avec le scope identify.
-    const userResponse = await fetch('https://discord.com/api/v10/users/@me', {
-      headers: {
-        Authorization: `Bearer ${discordToken.access_token}`,
-      },
-    });
-
-    if (!userResponse.ok) {
-      throw new Error('Identification Discord impossible.');
-    }
-
-    const utilisateur = await userResponse.json();
-    if (typeof utilisateur.id !== 'string' || !utilisateur.id) {
-      throw new Error('Identifiant Discord manquant.');
-    }
-
-    // Créer notre session d'application, distincte du token Discord.
-    const token = randomBytes(32).toString('hex');
-    const expiresAt = Date.now() + dureeSession;
-
-    // Remplacer l'ancienne session de ce navigateur sans laisser un état partiel.
-    db.transaction(() => {
-      if (req.cookies.session) {
-        db.prepare('DELETE FROM sessions WHERE tokenHash = ?')
-          .run(empreinte(req.cookies.session));
+      const userResponse = await fetchDiscord('https://discord.com/api/v10/users/@me', {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!userResponse.ok) return res.redirect('/?login=error');
+      const user = await userResponse.json();
+      if (typeof user.id !== 'string' || !/^\d{1,20}$/.test(user.id) || typeof user.username !== 'string') {
+        return res.redirect('/?login=error');
       }
-      db.prepare(`
-        INSERT INTO sessions (tokenHash, discordId, expiresAt)
-        VALUES (?, ?, ?)
-      `).run(empreinte(token), utilisateur.id, expiresAt);
-    })();
 
-    res.cookie('session', token, {
-      ...cookieOptions,
-      maxAge: dureeSession,
-    });
+      const session = randomBytes(32).toString('hex');
+      const username = user.global_name || user.username;
+      db.transaction(() => {
+        if (req.cookies.session) supprimerSession.run(empreinte(req.cookies.session));
+        ajouterSession.run(empreinte(session), user.id, username, Date.now() + dureeSession);
+      })();
+      res.cookie('session', session, { ...cookie, maxAge: dureeSession });
+      res.redirect('/?login=success');
+    } catch (error) {
+      console.error('Échec de la connexion Discord :', error.message);
+      res.redirect('/?login=error');
+    }
+  });
 
-    res.redirect('/');
-  } catch (error) {
-    console.error(error.message);
-    res.status(500).send('Impossible de se connecter avec Discord.');
-  }
-});
+  router.get('/me', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const token = req.cookies.session;
+    const user = token && lireSession.get(empreinte(token), Date.now());
+    if (!user) {
+      if (token) res.clearCookie('session', cookie);
+      return res.json({ authenticated: false });
+    }
+    res.json({ authenticated: true, user });
+  });
 
-// Déconnexion : invalider la session en base et retirer le cookie.
-router.post('/logout', (req, res) => {
-  if (req.cookies.session) {
-    db.prepare('DELETE FROM sessions WHERE tokenHash = ?')
-      .run(empreinte(req.cookies.session));
-  }
+  router.post('/logout', (req, res) => {
+    if (req.cookies.session) supprimerSession.run(empreinte(req.cookies.session));
+    res.clearCookie('session', cookie);
+    res.status(204).end();
+  });
 
-  res.clearCookie('session', cookieOptions);
-  res.redirect('/');
-});
-
-export default router;
+  return router;
+}

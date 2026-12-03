@@ -63,6 +63,7 @@ async function traiterCommande(interaction) {
     await interaction.deferReply();
     const presence = {
       discordId: interaction.user.id,
+      nom: interaction.user.displayName,
       date: interaction.options.getString('date', true),
       demiJournee: interaction.options.getString('demi-journee', true),
       statut: interaction.options.getString('statut', true),
