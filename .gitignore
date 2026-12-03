@@ -21,3 +21,7 @@ Thumbs.db
 # Données locales de présence
 data/*.csv
 data/*.tmp
+
+# donnée de session utilisateur
+data/sessions.db*
+

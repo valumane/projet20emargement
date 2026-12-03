@@ -1,15 +1,8 @@
+import 'dotenv/config';
+import { setTimeout as pause } from 'node:timers/promises';
 import { Client, Events, GatewayIntentBits } from 'discord.js';
 
-//connexion au serv
-const client = new Client({ intents: [GatewayIntentBits.Guilds] });
-
-
-client.on(Events.ClientReady, readyClient => {
-  console.log(`Logged in as ${readyClient.user.tag}!`);
-});
-
-//declenché quand une cmd est
-client.on(Events.InteractionCreate, async interaction => {
+async function traiterCommande(interaction) {
   const ageReception = Date.now() - interaction.createdTimestamp;
   const debutReponse = performance.now();
   // on traite seulement les cmd comme /abc-all-presences.
@@ -100,13 +93,29 @@ client.on(Events.InteractionCreate, async interaction => {
     await interaction.reply(`Tu as choisi : ${animal}`);
     console.log(interaction.user.displayName + " a choisis : " + animal);//username pour le nom displayName pour pseudo
   }
+}
 
+// Une connexion échouée ferme le client Discord. Chaque essai en crée un nouveau.
+async function connecterBot() {
+  const erreursReseau = ['UND_ERR_CONNECT_TIMEOUT', 'ETIMEDOUT', 'ECONNRESET', 'EAI_AGAIN', 'ENOTFOUND'];
+  for (let essai = 1; essai <= 3; essai++) {
+    const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+    client.once(Events.ClientReady, bot => console.log(`Logged in as ${bot.user.tag}!`));
+    client.on(Events.InteractionCreate, traiterCommande);
 
-});
+    try {
+      await client.login(process.env.DISCORD_TOKEN);
+      return;
+    } catch (error) {
+      const code = error.cause?.code ?? error.code;
+      console.error(`Connexion Discord échouée (essai ${essai}/3) : ${code ?? error.name}`);
+      if (!erreursReseau.includes(code) || essai === 3) {
+        process.exitCode = 1;
+        return;
+      }
+      await pause(5000);
+    }
+  }
+}
 
-// Connecter le bot avec le token chargé depuis le fichier .env.
-client.login(process.env.DISCORD_TOKEN);
-
-// Charger .env dans process.env. Cet import statique est exécuté avant le reste du module,
-// même s'il est écrit en bas du fichier.
-import 'dotenv/config';
+await connecterBot();

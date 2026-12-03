@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 import { stringify } from 'csv-stringify/sync';
 import { parse } from 'csv-parse/sync';
+import cookieParser from 'cookie-parser';
+import authRoutes from './auth/routes.js';
 
 const projectDirectory = join(dirname(fileURLToPath(import.meta.url)), '..');
 const publicDirectory = join(projectDirectory, 'public');
@@ -14,6 +16,10 @@ const defaultCsvFile = join(projectDirectory, 'data', 'presences.csv');
 // Un seul serveur pour le site et l'API du bot.
 export function createServer({ csvFile = defaultCsvFile } = {}) {
   const app = express();
+  
+  app.use(cookieParser());
+  app.use('/auth', authRoutes);
+
   app.use(express.json());
   app.use((req, res, next) => {
     res.set('X-Content-Type-Options', 'nosniff');

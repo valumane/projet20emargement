@@ -35,4 +35,5 @@ node src/bot.js &
 bot_pid=$!
 
 printf 'Express et bot démarrés. Ctrl+C pour tout arrêter.\n'
-wait -n "$server_pid" "$bot_pid"
+# Si le bot quitte, Express doit continuer à servir le site.
+wait "$server_pid"
